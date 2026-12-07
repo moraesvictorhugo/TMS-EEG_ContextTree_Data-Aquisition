@@ -210,6 +210,7 @@ def run_experiment(sequence, tracker, stimulator, trigger):
         try:
             paired_mode = config.MODE == "paired-pulse"
             profile = config.PULSE_MAP[stimulus] if paired_mode else None
+            prepared_before_wait = prepared
             if not prepared:
                 log(f"Target tracking passed. Preparing to fire pulse {pulse_index + 1}.", "DEBUG")
                 started_at = time.monotonic()
@@ -230,11 +231,14 @@ def run_experiment(sequence, tracker, stimulator, trigger):
                 prepared = True
                 log("Stimulator armed successfully.", "DEBUG")
 
-            remaining = 0.0
+            remaining = 0.0 if next_trial_at is None else next_trial_at - time.monotonic()
+            if prepared_before_wait and current_status and remaining <= 0:
+                # A serial read must not hold the lock used to update the target state.
+                stage = "pre-fire settings"
+                stimulator.confirm_prepared_settings()
+
             with tracker.status_lock:
                 target_lost = not current_status or not tracker.all_target_status
-                if next_trial_at is not None:
-                    remaining = next_trial_at - time.monotonic()
                 if not target_lost and remaining <= 0:
                     log("Calling stimulator.fire()", "DEBUG")
                     stage = "fire (delivery uncertain on failure)"
@@ -325,7 +329,10 @@ def run_experiment(sequence, tracker, stimulator, trigger):
 def main():
     """Set up all subsystems and run the experiment."""
 
-    validate_protocol(config.MODE, config.ALPHABET, config.PULSE_MAP, config.PULSE_WAVEFORM)
+    validate_protocol(
+        config.MODE, config.ALPHABET, config.PULSE_MAP,
+        config.PULSE_WAVEFORM, config.CURRENT_DIRECTION,
+    )
     validate_settings()
 
     # 1. Sequence generation
@@ -345,11 +352,12 @@ def main():
     print(f"Sequence algorithm: {config.SEQUENCE_ALGORITHM}")
     validate_settings(sequence)
     print_sequence_stats(sequence)
+    print(f"Requested current direction: {config.CURRENT_DIRECTION}")
     if config.MODE == "paired-pulse":
         # Validate actual output too: context-tree transitions can emit 0/1/2
         # even if the supplied alphabet only restricted its initial symbol.
         validate_protocol(config.MODE, sorted(set(sequence)), config.PULSE_MAP,
-                          config.PULSE_WAVEFORM)
+                          config.PULSE_WAVEFORM, config.CURRENT_DIRECTION)
         print(f"Requested pulse profiles (% MSO, IPI in ms): {config.PULSE_MAP}")
 
     if config.EXPORT_SEQUENCE_TXT:
@@ -367,10 +375,13 @@ def main():
         tracker.connect(config.NAVIGATION_ADDRESS, config.NAVIGATION_PORTS)
         if config.MODE == "paired-pulse":
             stimulator = StimulatorController(
-                config.MAGVENTURE_PORT, paired_pulse=True, waveform=config.PULSE_WAVEFORM
+                config.MAGVENTURE_PORT, paired_pulse=True, waveform=config.PULSE_WAVEFORM,
+                current_direction=config.CURRENT_DIRECTION,
             )
         else:
-            stimulator = StimulatorController(config.MAGVENTURE_PORT)
+            stimulator = StimulatorController(
+                config.MAGVENTURE_PORT, current_direction=config.CURRENT_DIRECTION,
+            )
         stimulator.connect()
         trigger = TriggerSender(
             config.ESP32_SERIAL_PORT,

@@ -30,6 +30,15 @@ class MagVenture(mp.MagVenture):
 
     _recover_status_with_didt = True
 
+    def parse_response(self, read_data, only_last=True):
+        response, raw = super().parse_response(read_data, only_last=only_last)
+        # MagicPy accepts HalfSine on write and reports Half Sine on read.
+        frames = [response] if only_last else response
+        for settings in frames:
+            if isinstance(settings, dict) and settings.get("Waveform") == "Half Sine":
+                settings["Waveform"] = "HalfSine"
+        return response, raw
+
     def process_command(self, command_length, command_bytes, resp_len_exp=8, get_response=False):
         process = super().process_command
         trace = bool(get_response and config.ENABLE_LOGGING)

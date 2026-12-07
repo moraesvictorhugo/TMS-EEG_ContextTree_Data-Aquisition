@@ -22,7 +22,8 @@ execution, so they do not connect equipment or fire pulses. They check:
 | Invalid configuration | Unknown algorithms and invalid pseudo-random inputs fail before hardware |
 | Paired-pulse adapter | Exact 1–200 ms encoding, rejection of invalid IPIs, original library unchanged |
 | MagicPy compatibility | Adapter encoding matches 0.1.6 across 10–100 ms in 0.1 ms steps |
-| Profile preparation | Standard/Dual, independent A/B intensities, waveform and IPI readback |
+| Profile preparation | Both directions with Monophasic, Biphasic and HalfSine, Standard/Dual transitions, independent A/B intensities and Dual IPI readback |
+| Current direction | Both modes pass the startup setting to the stimulator and reject invalid values before connecting. Real MagicPy decoding is tested with synthetic replies. |
 | Generic paired conditions | Arbitrary SICI/LICI labels and preparation with 150/200 ms IPIs |
 | Long-interval readback | Real MagicPy decoder with synthetic Dual replies; mismatched values block firing without rounding |
 | Preparation failures | Communication/readback errors and stale preparation block firing |
@@ -30,6 +31,7 @@ execution, so they do not connect equipment or fire pulses. They check:
 | Missing arm acknowledgement | A fresh successful Enabled status is required; Disabled, malformed, failed or exceptional queries block preparation; repeated already-enabled events preserve fire/EEG counts without recovery disarms |
 | Protocol integration | Opt-in controller, invalid profiles before connections, both sequence algorithms |
 | Event loop | One fire/EEG code per event, legacy path preserved, preparation failure never fires |
+| Verification after waiting | Direction changes and serial errors block fire/EEG for the pending event. The target is checked again after the settings read. |
 | Bounded recovery | Up to three preparation attempts; confirmed disarm required; counter resets after success |
 | Uncertain delivery | Fire/EEG errors stop without repeating an attempted event |
 | Pause/target loss | Disarm before waiting; resume reacquires target history |
@@ -41,11 +43,11 @@ execution, so they do not connect equipment or fire pulses. They check:
 | Cleanup failures | Warnings visible with logging disabled; original exception preserved |
 | Basic settings | Trial count, history size, ITI and legacy intensity validation before connections |
 
-All controller/loop tests use mocks and bypass sleeps, keyboard and serial access.
-They do not establish physical hardware support. Before experimental use, verify
-Dual mode, waveform, pulse count, A/B amplitudes and IPI on the actual system,
-including transitions from paired to single. Readback failures must be investigated,
-not bypassed. Keep `MODE = "intensity"` until this validation is complete.
+Controller and loop tests simulate timing, keyboard input and serial access.
+Before experimental use, verify mode, waveform, direction, waveform polarity,
+pulse count, A/B amplitudes and IPI on the actual system. Include transitions
+from paired to single and measure the timing impact of the settings read after
+waiting for the ITI.
 
 The hardware modules (stimulator, ESP32 trigger, neuronavigation) require the physical equipment and are verified manually in the lab.
 

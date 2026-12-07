@@ -78,9 +78,13 @@ def test_status_recovery_does_not_change_other_queries(monkeypatch, device_class
     assert error == 1
 
 
-def test_settings_query_with_real_magicpy_decoder(monkeypatch):
-    # Synthetic reply for Dual, Normal, Biphasic, IPI index 250 = 2 ms.
-    frame = bytes([0xFE, 0x0B, 0x09, 0, 0, 3, 0, 1, 3, 250, 0, 80, 0, 0xFF])
+@pytest.mark.parametrize("direction_byte, direction", [(0, "Normal"), (1, "Reversed")])
+@pytest.mark.parametrize("waveform_byte, waveform", [(0, "Monophasic"), (1, "Biphasic"), (2, "HalfSine")])
+def test_settings_query_with_real_magicpy_decoder(monkeypatch, direction_byte, direction,
+                                                  waveform_byte, waveform):
+    # Synthetic Dual reply, IPI index 250 = 2 ms.
+    frame = bytes([0xFE, 0x0B, 0x09, 0, 0, 3, direction_byte, waveform_byte,
+                   3, 250, 0, 80, 0, 0xFF])
     device = object.__new__(PairedPulseMagVenture)
     device.flush_before_cmd = True
     device.flush_input = Mock()
@@ -94,14 +98,35 @@ def test_settings_query_with_real_magicpy_decoder(monkeypatch):
 
     assert error == 0
     assert response["Mode"] == "Dual"
-    assert response["CurrentDirection"] == "Normal"
-    assert response["Waveform"] == "Biphasic"
+    assert response["CurrentDirection"] == direction
+    assert response["Waveform"] == waveform
     assert response["IPIvalue"] == pytest.approx(2)
     device.flush_input.assert_called_once_with()
     device.port.read.assert_called_once_with(14)
     command = device.port.write.call_args.args[0]
     assert command[:4] == bytes([0xFE, 0x0B, 0x09, 0])
     assert command[4:13] == bytes(9)
+
+
+def test_half_sine_status_uses_the_configured_waveform_name(monkeypatch):
+    monkeypatch.setattr("magicpy.magicpy.time.sleep", Mock())
+    half_sine_status = _serial_frame([0, 0x38, 1, 2, 3, 24, 72, 16, 0])
+    device = _fake_device(PairedPulseMagVenture, half_sine_status)
+    response, error = device.get_status()
+    assert error == 0
+    assert response["Waveform"] == "HalfSine"
+
+
+@pytest.mark.parametrize("direction_byte, direction", [(0, "Normal"), (1, "Reversed")])
+@pytest.mark.parametrize("waveform_byte, waveform", [(0, "Monophasic"), (1, "Biphasic"), (2, "HalfSine")])
+def test_set_waveform_encodes_direction_and_waveform(monkeypatch, direction_byte, direction,
+                                                     waveform_byte, waveform):
+    monkeypatch.setattr("magicpy.magicpy.time.sleep", Mock())
+    device = _fake_device(PairedPulseMagVenture, STATUS)
+    device.set_waveform(waveform, current_dir=direction, n_pulses_per_burst=2, ipi=10, baratio=1)
+    write = device.port.write.call_args.args[0]
+    assert write[:4] == bytes([0xFE, 0x0B, 0x09, 1])
+    assert write[6:8] == bytes([direction_byte, waveform_byte])
 
 
 def test_raw_status_diagnostics_record_short_reply_without_changing_result(monkeypatch, capsys):

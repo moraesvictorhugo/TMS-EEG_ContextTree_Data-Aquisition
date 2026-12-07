@@ -87,14 +87,25 @@ def test_paired_startup(monkeypatch, startup_mocks, algorithm):
     monkeypatch.setattr(experiment.config, "MODE", "paired-pulse")
     monkeypatch.setattr(experiment.config, "SEQUENCE_ALGORITHM", algorithm)
     monkeypatch.setattr(experiment.config, "EXPORT_SEQUENCE_TXT", False)
+    monkeypatch.setattr(experiment.config, "CURRENT_DIRECTION", "Reverse")
     for name in ("generate_sequence", "generate_pseudo_random_sequence"):
         startup_mocks[name].return_value = [0, 1, 2]
     experiment.main()
     startup_mocks["StimulatorController"].assert_called_once_with(
         experiment.config.MAGVENTURE_PORT, paired_pulse=True,
-        waveform=experiment.config.PULSE_WAVEFORM,
+        waveform=experiment.config.PULSE_WAVEFORM, current_direction="Reverse",
     )
     startup_mocks["run_experiment"].assert_called_once()
+
+
+@pytest.mark.parametrize("mode", ["intensity", "paired-pulse"])
+def test_invalid_direction_fails_before_connections(monkeypatch, startup_mocks, mode):
+    monkeypatch.setattr(experiment.config, "MODE", mode)
+    monkeypatch.setattr(experiment.config, "CURRENT_DIRECTION", "Reversed")
+    with pytest.raises(ValueError, match="CURRENT_DIRECTION"):
+        experiment.main()
+    for mock in startup_mocks.values():
+        mock.assert_not_called()
 
 
 @pytest.mark.parametrize("bad_config", ["mode", "profile", "waveform"])
@@ -195,6 +206,34 @@ def test_target_loss_while_waiting_for_iti_forces_new_preparation(monkeypatch, l
     stimulator.disarm.assert_called_once_with()
     assert stimulator.prepare_pulse.call_count == 3
     assert fired == pytest.approx([0, 4])
+
+
+def test_target_is_rechecked_after_pre_fire_settings(monkeypatch, loop_mocks):
+    tracker, stimulator, trigger = loop_mocks
+    monkeypatch.setattr(experiment.config, "MODE", "intensity")
+    monkeypatch.setattr(experiment.config, "ITI", (1, 1))
+    now = 0.0
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    def confirm_settings():
+        assert not tracker.status_lock.locked()
+        assert stimulator.fire.call_count == 1
+        tracker.all_target_status = False
+
+    monkeypatch.setattr(experiment, "time", SimpleNamespace(sleep=sleep, monotonic=lambda: now))
+    stimulator.confirm_prepared_settings.side_effect = confirm_settings
+    stimulator.disarm.side_effect = lambda: setattr(tracker, "all_target_status", True)
+
+    experiment.run_experiment([0, 1], tracker, stimulator, trigger)
+
+    stimulator.confirm_prepared_settings.assert_called_once_with()
+    stimulator.disarm.assert_called_once_with()
+    assert stimulator.prepare_pulse.call_count == 3
+    assert stimulator.fire.call_count == 2
+    assert [c.args[0] for c in trigger.send.call_args_list] == [1, 2]
 
 
 @pytest.mark.parametrize("mode", ["intensity", "paired-pulse"])
@@ -477,10 +516,12 @@ def test_constant_startup(monkeypatch, startup_mocks, mode, export_enabled):
     monkeypatch.setattr(experiment.config, "ALPHABET", [2])
     monkeypatch.setattr(experiment.config, "NUMBER_OF_STIMULI", 100)
     monkeypatch.setattr(experiment.config, "EXPORT_SEQUENCE_TXT", export_enabled)
+    monkeypatch.setattr(experiment.config, "CURRENT_DIRECTION", "Reverse")
     experiment.main()
     startup_mocks["generate_sequence"].assert_not_called()
     startup_mocks["generate_pseudo_random_sequence"].assert_not_called()
     assert startup_mocks["run_experiment"].call_args.args[0] == [2] * 100
+    assert startup_mocks["StimulatorController"].call_args.kwargs["current_direction"] == "Reverse"
     if export_enabled:
         startup_mocks["export_sequence"].assert_called_once_with(
             [2] * 100, 100, "V00", algorithm="constant")

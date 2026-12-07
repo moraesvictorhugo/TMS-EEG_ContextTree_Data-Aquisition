@@ -36,10 +36,17 @@ def validate_profile(profile):
             raise ValueError(f"{field} must be an integer between 0 and 100 % MSO.")
 
 
-def validate_protocol(mode, alphabet, pulse_map, waveform):
-    """Validate the opt-in protocol without connecting any subsystem."""
+def _magicpy_direction(current_direction):
+    if current_direction not in ("Normal", "Reverse"):
+        raise ValueError("CURRENT_DIRECTION must be Normal or Reverse.")
+    return "Reversed" if current_direction == "Reverse" else "Normal"
+
+
+def validate_protocol(mode, alphabet, pulse_map, waveform, current_direction="Normal"):
+    """Validate the protocol without connecting any subsystem."""
     if mode not in ("intensity", "paired-pulse"):
         raise ValueError(f"Unknown MODE: {mode!r}")
+    _magicpy_direction(current_direction)
     if mode == "intensity":
         return
     if waveform not in NON_BURST_WAVEFORMS:
@@ -70,16 +77,19 @@ class StimulatorController:
     port : str
         Serial port the stimulator is connected to (e.g. ``"COM1"``).
     paired_pulse : bool, optional
-        Opt into the local IPI adapter and profile preparation guard.
+        Opt into the local IPI adapter and pulse profile preparation.
     waveform : str, optional
         Explicit non-burst waveform used only for profile preparation.
+    current_direction : str, optional
+        Requested coil current direction (``"Normal"`` or ``"Reverse"``).
     """
 
-    def __init__(self, port, paired_pulse=False, waveform="Biphasic"):
+    def __init__(self, port, paired_pulse=False, waveform="Biphasic", current_direction="Normal"):
         self._port = port
         self._stimulator = None
         self._paired_pulse = paired_pulse
         self._waveform = waveform
+        self._current_direction = _magicpy_direction(current_direction)
         self._prepared = False
         self._arm_was_confirmed = False
         self._last_profile = None
@@ -105,21 +115,39 @@ class StimulatorController:
             raise
 
     # ── pulse preparation ─────────────────────────────────────────────
+    def _require_pulse_settings(self, settings, mode, waveform, ipi=None):
+        expected = {"Mode": mode, "CurrentDirection": self._current_direction}
+        if waveform is not None:
+            expected["Waveform"] = waveform
+        if not isinstance(settings, dict) or any(
+            settings.get(key) != value for key, value in expected.items()
+        ):
+            raise RuntimeError(
+                f"Stimulator pulse settings mismatch: expected {expected!r}; received {settings!r}"
+            )
+        if ipi is not None:
+            actual_ipi = settings.get("IPIvalue")
+            try:
+                matches = ipi_ticks(actual_ipi) == ipi_ticks(ipi)
+            except ValueError:
+                matches = False
+            if not matches:
+                raise RuntimeError(
+                    f"Stimulator IPI readback mismatch: expected {ipi!r} ms; received {actual_ipi!r}"
+                )
+        return settings
+
+    def _read_pulse_settings(self, mode, waveform, ipi, operation):
+        settings = _checked(self._stimulator.get_pulse_settings(), operation)
+        return self._require_pulse_settings(settings, mode, waveform, ipi)
+
     def _profile_is_current(self, mode, waveform, ipi, a_intensity, b_intensity):
         """Require live settings and amplitude readback before reusing a profile."""
         try:
-            settings = _checked(self._stimulator.get_pulse_settings(), "repeat settings")
-            if not isinstance(settings, dict):
-                raise RuntimeError("Pulse settings readback is not a single response.")
+            settings = self._read_pulse_settings(mode, waveform, ipi, "repeat settings")
             actual_waveform = settings.get("Waveform")
-            if (
-                settings.get("Mode") != mode
-                or settings.get("CurrentDirection") != "Normal"
-                or actual_waveform not in NON_BURST_WAVEFORMS
-                or (waveform is not None and actual_waveform != waveform)
-                or ipi_ticks(settings.get("IPIvalue")) != ipi_ticks(ipi)
-            ):
-                raise RuntimeError(f"Pulse settings changed: {settings!r}")
+            if actual_waveform not in NON_BURST_WAVEFORMS:
+                raise RuntimeError(f"Pulse waveform could not be reused: {actual_waveform!r}")
 
             status = _checked(self._stimulator.get_status(), "repeat status")
             expected = {
@@ -146,18 +174,20 @@ class StimulatorController:
         intensity_value : int
             Target intensity in % MSO.
         """
+        self._prepared = False
         previous = self._last_profile
         self._last_profile = None
-        requested = ("Standard", None, 10, intensity_value, None)
+        requested = ("Standard", None, None, intensity_value, None)
         if requested == previous and self._profile_is_current(*requested):
             self._last_profile = requested
+            self._prepared = True
             return
 
         try:
             log(f"Setting mode with intensity: {intensity_value}", "DEBUG")
             self._stimulator.set_mode(
                 mode="Standard",
-                current_dir="Normal",
+                current_dir=self._current_direction,
                 n_pulses_per_burst=2,
                 ipi=10,
                 baratio=80,
@@ -169,7 +199,9 @@ class StimulatorController:
             log("Setting amplitude...", "DEBUG")
             self._stimulator.set_amplitude(intensity_value, b_amp=None)
             time.sleep(1)
+            self._read_pulse_settings("Standard", None, None, "intensity settings")
             self._last_profile = requested
+            self._prepared = True
         except Exception as e:
             log(f"Error in prepare_pulse:\n{traceback.format_exc()}", "ERROR")
             raise
@@ -181,19 +213,9 @@ class StimulatorController:
         except RuntimeError as command_error:
             log(f"{command_error}. Reading settings for confirmation.", "DEBUG")
             try:
-                response = _checked(
-                    self._stimulator.get_pulse_settings(), f"readback after {operation}"
+                response = self._read_pulse_settings(
+                    mode, waveform, ipi, f"readback after {operation}"
                 )
-                expected = {"Mode": mode, "CurrentDirection": "Normal"}
-                if waveform is not None:
-                    expected["Waveform"] = waveform
-                if (not isinstance(response, dict)
-                        or any(response.get(key) != value for key, value in expected.items())
-                        or ipi_ticks(response.get("IPIvalue")) != ipi_ticks(ipi)):
-                    raise RuntimeError(
-                        f"Requested settings not confirmed: expected {expected!r}, "
-                        f"IPI={ipi!r} ms; received {response!r}"
-                    )
             except Exception as readback_error:
                 raise RuntimeError(
                     f"{command_error}; independent settings check failed: {readback_error}"
@@ -236,7 +258,7 @@ class StimulatorController:
         if self._waveform not in NON_BURST_WAVEFORMS:
             raise ValueError("Unsupported non-burst waveform.")
         mode = "Dual" if profile["type"] == "paired" else "Standard"
-        ipi = profile.get("ipi_ms", 10)
+        ipi = profile.get("ipi_ms")
         requested = (mode, self._waveform, ipi, profile["a_intensity"], profile.get("b_intensity"))
         if requested == previous and self._profile_is_current(*requested):
             self._last_profile = requested
@@ -244,9 +266,10 @@ class StimulatorController:
             self._prepared = True
             return
 
-        settings = dict(current_dir="Normal", n_pulses_per_burst=2,
-                        ipi=ipi, baratio=1, get_response=True)
-        log(f"Preparing requested pulse profile: {profile}; waveform={self._waveform}", "INFO")
+        settings = dict(current_dir=self._current_direction, n_pulses_per_burst=2,
+                        ipi=10 if ipi is None else ipi, baratio=1, get_response=True)
+        log(f"Preparing pulse profile: {profile}; waveform={self._waveform}; "
+            f"direction={self._current_direction}", "INFO")
         self._checked_settings_command(
             self._stimulator.set_mode(mode=mode, **settings), "set_mode", mode, ipi
         )
@@ -254,12 +277,7 @@ class StimulatorController:
             self._stimulator.set_waveform(self._waveform, **settings),
             "set_waveform", mode, ipi, waveform=self._waveform,
         )
-        if not isinstance(response, dict) or any(
-            response.get(key) != expected
-            for key, expected in (("Mode", mode), ("Waveform", self._waveform),
-                                  ("CurrentDirection", "Normal"))
-        ):
-            raise RuntimeError(f"Stimulator mode/waveform readback mismatch: {response!r}")
+        self._require_pulse_settings(response, mode, self._waveform)
         time.sleep(1)
         already_enabled = False
         if check_enabled:
@@ -274,21 +292,30 @@ class StimulatorController:
             profile["a_intensity"], b_amp=profile.get("b_intensity"), get_response=True
         ), "set_amplitude")
         time.sleep(1)
-        actual_mode = _checked(self._stimulator.get_mode(), "get_mode")
-        actual_ipi = _checked(self._stimulator.get_ipi(), "get_ipi")
-        if actual_mode != mode or ipi_ticks(actual_ipi) != ipi_ticks(ipi):
-            raise RuntimeError(f"Stimulator mode/IPI readback mismatch: {actual_mode!r}, {actual_ipi!r}")
+        self._read_pulse_settings(mode, self._waveform, ipi, "prepared pulse settings")
         self._last_profile = requested
         self._arm_was_confirmed = True
         self._prepared = True
 
     # ── firing ────────────────────────────────────────────────────────
+    def confirm_prepared_settings(self):
+        """Recheck the prepared settings after waiting for the next stimulus."""
+        if not self._prepared:
+            raise RuntimeError("No successfully prepared pulse profile.")
+        mode, waveform, ipi, _, _ = self._last_profile
+        try:
+            self._read_pulse_settings(mode, waveform, ipi, "pre-fire pulse settings")
+        except Exception:
+            self._prepared = False
+            self._arm_was_confirmed = False
+            self._last_profile = None
+            raise
+
     def fire(self):
         """Fire one configured event (one physical pulse or an A/B pair)."""
-        if self._paired_pulse:
-            if not self._prepared:
-                raise RuntimeError("No successfully prepared pulse profile.")
-            self._prepared = False
+        if not self._prepared:
+            raise RuntimeError("No successfully prepared pulse profile.")
+        self._prepared = False
         try:
             log("Sending fire command to MagVenture...", "DEBUG")
             self._stimulator.fire()

@@ -3,16 +3,17 @@
 # ─── Session and design ──────────────────────────────────────────────
 VOLUNTEER_CODE = "V00"
 MODE = "intensity"  # "intensity" or "paired-pulse"
-SEQUENCE_ALGORITHM = "context tree"  # "context tree", "pseudo-random", or "constant"
+SEQUENCE_ALGORITHM = "constant"  # "context tree", "pseudo-random", or "constant"
 # Context tree uses this for its first symbol. Pseudo-random uses it throughout.
-ALPHABET = [0, 1, 2]  # Constant requires one symbol.
-NUMBER_OF_STIMULI = 400  # Total trials. Each pair counts as one.
-NUMBER_OF_BLOCKS = 2  # Equal blocks. Trial count must divide evenly.
+ALPHABET = [2]  # Constant requires one symbol.
+NUMBER_OF_STIMULI = 15  # Total trials. Each pair counts as one.
+NUMBER_OF_BLOCKS = 1  # Equal blocks. Trial count must divide evenly.
 ITI = (4, 6)  # Random start-to-start range (s). Pairs start at pulse A.
 EXPORT_SEQUENCE_TXT = False
+CURRENT_DIRECTION = "Reverse"  # "Normal" or "Reverse" in either mode.
 
 # ─── Motor threshold and intensities ─────────────────────────────────
-RMT_INTENSITY = 20  # Resting motor threshold (% MSO).
+RMT_INTENSITY = 45  # Resting motor threshold (% MSO).
 
 # Derived from rMT in integer % MSO.
 INTENSITY_0 = int(0.8 * RMT_INTENSITY)
@@ -27,7 +28,7 @@ INTENSITY_MAP = {
 }
 
 # ─── Pulse profiles ("paired-pulse" mode) ─────────────────────────────
-PULSE_WAVEFORM = "Biphasic"  # "Monophasic", "Biphasic", or "HalfSine".
+PULSE_WAVEFORM = "Monophasic"  # "Monophasic", "Biphasic", or "HalfSine".
 # Example profiles. Confirm Dual support, readback, and pulse timing.
 # A is the conditioning pulse, B the test pulse. IPI is A-to-B onset (ms).
 # Amplitudes are integer % MSO. Labels are descriptive.
@@ -39,7 +40,7 @@ PULSE_MAP = {
     },
     2: {
         "label": "paired_2", "type": "paired",
-        "a_intensity": INTENSITY_0, "b_intensity": INTENSITY_2, "ipi_ms": 2.0,
+        "a_intensity": INTENSITY_0, "b_intensity": INTENSITY_2, "ipi_ms": 2.5,
     },
 }
 
@@ -63,4 +64,4 @@ ESP32_BAUD_RATE = 115200
 ESP32_STARTUP_DELAY = 2  # Reboot wait after opening the port (s).
 
 # ─── Diagnostics ─────────────────────────────────────────────────────
-ENABLE_LOGGING = True
+ENABLE_LOGGING = False

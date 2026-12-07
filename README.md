@@ -45,7 +45,7 @@ tests/
 Review `src/tms_eeg/config.py` before each session.
 
 - **Session and design** covers the volunteer code, mode, sequence, trial and
-  block counts, ITI, and sequence export.
+  block counts, ITI, sequence export, and current direction.
 - **Motor threshold and intensities** defines the resting motor threshold
   (`RMT_INTENSITY` in % MSO), the derived levels, and the map for `intensity`.
 - **Pulse profiles** defines the waveform and simple or paired profiles for
@@ -54,6 +54,14 @@ Review `src/tms_eeg/config.py` before each session.
   checks, and message topics.
 - **Equipment communication** covers the MagVenture and ESP32 serial settings.
 - **Diagnostics** controls verbose logging.
+
+### Current direction
+
+Set `CURRENT_DIRECTION` to `"Normal"` (default) or `"Reverse"` for the session.
+In `paired-pulse`, it applies to both Standard and Dual events alongside
+`PULSE_WAVEFORM`. In `intensity`, it applies to Standard events with the
+waveform selected on the stimulator. The startup output shows the requested
+direction. MagicPy reports `"Reverse"` as `"Reversed"` in device responses.
 
 ### Sequence generation
 
@@ -147,12 +155,13 @@ is in memory only, not a restart/recovery mechanism after exiting Python.
 
 ## Simple and paired-pulse protocol
 
-The default `MODE = "intensity"` retains the original intensity mapping and
-preparation. To opt in, edit the existing config:
+Use `MODE = "paired-pulse"` to configure the waveform and pulse profiles in
+`config.py`.
 
 ```python
 MODE = "paired-pulse"
 PULSE_WAVEFORM = "Biphasic"
+CURRENT_DIRECTION = "Normal"
 ```
 
 Configure `PULSE_MAP` before enabling this protocol:
@@ -176,14 +185,15 @@ choosing a label never automatically selects parameters or guarantees an effect.
 Pseudo-random excludes the previous condition, not pulses inside a pair.
 
 The paired protocol uses Standard for singles and Dual for pairs, explicit
-non-burst waveform (`Monophasic`, `Biphasic` or `HalfSine`), Normal direction and
-B/A ratio `1`. Burst index configuration remains `2` as required by MagicPy;
-it is not used to synthesize the pair. Each event is configured anew, including
-paired-to-single transitions. A single `fire()` requests the hardware-timed pair;
-Python never schedules separate A/B fire commands. Preparation checks command
-responses, mode/waveform/direction readback and final mode/IPI. Missing or
-mismatched readback blocks firing rather than silently proceeding. Communication
-success does not independently measure the actual amplitudes or physical pulses.
+non-burst waveform (`Monophasic`, `Biphasic` or `HalfSine`), the requested
+direction, and B/A ratio `1`. The controller sends burst index `2` to satisfy
+MagicPy's command format. A single `fire()` requests the hardware-timed pair.
+Preparation verifies the mode, waveform and direction reported by the
+stimulator, plus the IPI for Dual. If a prepared event waits for the ITI, the
+controller checks the settings again when the event is due and checks the target
+after the serial read. An unavailable or mismatched readback blocks that fire
+attempt and enters the preparation recovery flow. This extra read can delay a
+scheduled dispatch by the serial response time.
 
 The local `PairedPulseMagVenture` subclass encodes explicit `1–200 ms` IPIs in
 `0.1 ms` increments, reproducing the reference project's lower-bound patch
@@ -197,11 +207,10 @@ An encodable value such as `150.1 ms` is not guaranteed to be physically support
 No silent rounding is performed: if device readback differs from the requested
 IPI, preparation fails and firing is blocked. Validate long intervals in the lab.
 
-**Before experimental use**, confirm model/firmware Dual support and waveform
-compatibility, inspect device readback, and measure pulse count, A/B amplitudes,
-IPI and paired-to-single transitions in the lab. The software's accepted interval
-is not proof of the equipment's capabilities. Do not change the non-burst
-waveform to `BiphasicBurst` to try to obtain pairs.
+**Before experimental use**, confirm model and firmware support for the requested
+mode, waveform and direction. On the bench, inspect device readback and measure
+waveform polarity, pulse count, A/B amplitudes, IPI, paired-to-single transitions,
+and any delay introduced by the final settings read.
 
 The ESP32 firmware is unchanged: one EEG code marks the condition/event, not
 individually synchronized A/B onsets. Existing software-trigger jitter remains.
@@ -215,9 +224,9 @@ preparation can avoid a repeated arm command when it confirms Enabled.
 
 If `set_mode` or `set_waveform` returns a MagicPy error (including `Empty`),
 the paired controller requests fresh command-09 settings. Preparation continues
-only if the readback succeeds and matches the requested mode, current direction
-and IPI; waveform changes also require a matching waveform. Error payloads are
-never treated as confirmation. A failed or mismatched readback reports both the
+only if the readback succeeds and matches the requested mode and current direction.
+Dual also requires the requested IPI, and waveform changes require the requested
+waveform. A failed or mismatched readback reports both the
 original command error and the independent check failure, without arming/firing.
 This distinguishes a missing set acknowledgement from settings the device did
 not apply; it does not establish Dual support on a particular device.
